@@ -9,7 +9,7 @@ export default function AppSidebarExample() {
   return (
     <SidebarProvider style={style as React.CSSProperties}>
       <div className="flex h-screen w-full">
-        <AppSidebar />
+        <AppSidebar onRepoSelect={(repo) => console.log('Selected:', repo)} />
         <div className="flex-1 p-6">
           <p className="text-muted-foreground">Main content area</p>
         </div>

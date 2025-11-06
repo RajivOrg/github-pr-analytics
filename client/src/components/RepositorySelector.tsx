@@ -14,29 +14,33 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-
-interface Repository {
-  name: string;
-  owner: string;
-}
+import { useQuery } from "@tanstack/react-query";
+import { fetchRepositories, type Repository } from "@/lib/api";
 
 interface RepositorySelectorProps {
-  repositories?: Repository[];
+  value?: Repository;
   onSelect?: (repo: Repository) => void;
 }
 
-export default function RepositorySelector({ repositories = [], onSelect }: RepositorySelectorProps) {
+export default function RepositorySelector({ value, onSelect }: RepositorySelectorProps) {
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<Repository | null>(
-    repositories.length > 0 ? repositories[0] : null
-  );
+  
+  const { data: repositories = [], isLoading } = useQuery({
+    queryKey: ["/api/repositories"],
+    queryFn: fetchRepositories,
+  });
 
   const handleSelect = (repo: Repository) => {
-    setSelected(repo);
     setOpen(false);
     onSelect?.(repo);
     console.log('Repository selected:', repo);
   };
+
+  const displayValue = value 
+    ? `${value.owner}/${value.name}` 
+    : repositories.length > 0 
+      ? "Select repository..." 
+      : "Loading...";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -47,10 +51,11 @@ export default function RepositorySelector({ repositories = [], onSelect }: Repo
           aria-expanded={open}
           className="justify-between font-mono text-sm"
           data-testid="button-repository-selector"
+          disabled={isLoading || repositories.length === 0}
         >
           <div className="flex items-center gap-2">
             <Folder className="h-4 w-4" />
-            {selected ? `${selected.owner}/${selected.name}` : "Select repository..."}
+            {displayValue}
           </div>
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
@@ -63,14 +68,14 @@ export default function RepositorySelector({ repositories = [], onSelect }: Repo
             <CommandGroup>
               {repositories.map((repo) => (
                 <CommandItem
-                  key={`${repo.owner}/${repo.name}`}
-                  value={`${repo.owner}/${repo.name}`}
+                  key={repo.fullName}
+                  value={repo.fullName}
                   onSelect={() => handleSelect(repo)}
                   data-testid={`item-repo-${repo.name}`}
                 >
                   <Check
                     className={`mr-2 h-4 w-4 ${
-                      selected?.name === repo.name ? "opacity-100" : "opacity-0"
+                      value?.fullName === repo.fullName ? "opacity-100" : "opacity-0"
                     }`}
                   />
                   <span className="font-mono text-sm">{repo.owner}/{repo.name}</span>

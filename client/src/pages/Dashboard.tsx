@@ -1,3 +1,4 @@
+import { useState, useEffect } from "react";
 import { Clock, GitPullRequest, Users, TrendingUp } from "lucide-react";
 import MetricCard from "@/components/MetricCard";
 import PRChart from "@/components/PRChart";
@@ -6,90 +7,111 @@ import PRListItem, { type PullRequest } from "@/components/PRListItem";
 import DateRangeFilter from "@/components/DateRangeFilter";
 import { Button } from "@/components/ui/button";
 import { Download } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { fetchRepositoryStats, type Repository } from "@/lib/api";
+import { formatDistanceToNow } from "date-fns";
 
-export default function Dashboard() {
-  const teamData: TeamMember[] = [
-    {
-      name: "Sarah Chen",
-      prsOpened: 24,
-      avgTimeToReview: "3.2 hrs",
-      avgCompletionTime: "2.8 days",
-      linesChanged: 4521,
-    },
-    {
-      name: "Mike Johnson",
-      prsOpened: 18,
-      avgTimeToReview: "4.1 hrs",
-      avgCompletionTime: "3.5 days",
-      linesChanged: 3205,
-    },
-    {
-      name: "Alex Kumar",
-      prsOpened: 31,
-      avgTimeToReview: "2.9 hrs",
-      avgCompletionTime: "2.1 days",
-      linesChanged: 5892,
-    },
-    {
-      name: "Emma Williams",
-      prsOpened: 15,
-      avgTimeToReview: "3.8 hrs",
-      avgCompletionTime: "3.2 days",
-      linesChanged: 2847,
-    },
-  ];
+interface DashboardProps {
+  selectedRepo?: Repository;
+}
 
-  const recentPRs: PullRequest[] = [
-    {
-      title: "Add user authentication with OAuth",
-      author: { name: "Sarah Chen" },
-      status: "merged",
-      openedAt: "2 days ago",
-      mergedAt: "1 day ago",
-      timeToComplete: "1.2 days",
-      reviewCount: 3,
-      filesChanged: 12,
-      commits: [
-        { message: "Initial OAuth setup", date: "2d ago" },
-        { message: "Add login UI", date: "2d ago" },
-        { message: "Fix callback handling", date: "1d ago" },
-      ],
-    },
-    {
-      title: "Refactor database queries for performance",
-      author: { name: "Mike Johnson" },
-      status: "open",
-      openedAt: "5 hours ago",
-      reviewCount: 1,
-      filesChanged: 8,
-    },
-    {
-      title: "Update dependencies and fix vulnerabilities",
-      author: { name: "Alex Kumar" },
-      status: "merged",
-      openedAt: "3 days ago",
-      mergedAt: "2 days ago",
-      timeToComplete: "0.9 days",
-      reviewCount: 2,
-      filesChanged: 5,
-    },
-  ];
+export default function Dashboard({ selectedRepo }: DashboardProps) {
+  const [daysBack, setDaysBack] = useState(30);
 
-  const completionTimeData = [
-    { date: "Jan 1", value: 3.5 },
-    { date: "Jan 8", value: 2.8 },
-    { date: "Jan 15", value: 3.2 },
-    { date: "Jan 22", value: 2.5 },
-    { date: "Jan 29", value: 3.8 },
-    { date: "Feb 5", value: 2.9 },
-  ];
+  const { data: stats, isLoading, error } = useQuery({
+    queryKey: ["/api/stats", selectedRepo?.owner, selectedRepo?.name, daysBack],
+    queryFn: () => fetchRepositoryStats(selectedRepo!.owner, selectedRepo!.name, daysBack),
+    enabled: !!selectedRepo,
+  });
 
-  const volumeData = [
-    { date: "Week 1", value: 18 },
-    { date: "Week 2", value: 24 },
-    { date: "Week 3", value: 21 },
-    { date: "Week 4", value: 27 },
-  ];
+  if (!selectedRepo) {
+    return (
+      <div className="flex items-center justify-center h-full">
+        <div className="text-center space-y-4">
+          <GitPullRequest className="h-12 w-12 mx-auto text-muted-foreground" />
+          <h2 className="text-xl font-medium">Select a Repository</h2>
+          <p className="text-sm text-muted-foreground">
+            Choose a repository from the sidebar to view its PR analytics
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div className="space-y-8">
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="text-2xl font-semibold">Dashboard</h1>
+            <p className="text-sm text-muted-foreground mt-1">Loading analytics...</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-32 bg-card rounded-md animate-pulse" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !stats) {
+    return (
+      <div className="flex items-center justify-center h-full">
+        <div className="text-center space-y-4">
+          <p className="text-destructive">Failed to load repository statistics</p>
+          <p className="text-sm text-muted-foreground">
+            {error instanceof Error ? error.message : "Unknown error occurred"}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const { metrics, prs, weeklyData } = stats;
+
+  const teamData: TeamMember[] = metrics.teamMembers.map((member) => ({
+    name: member.username,
+    avatar: member.avatarUrl,
+    prsOpened: member.prsOpened,
+    avgTimeToReview: `${(member.avgTimeToReview / 24).toFixed(1)} days`,
+    avgCompletionTime: `${(member.avgCompletionTime / 24).toFixed(1)} days`,
+    linesChanged: member.totalLinesChanged,
+  }));
+
+  const recentPRs: PullRequest[] = prs.slice(0, 10).map((pr) => {
+    const timeToComplete = pr.mergedAt
+      ? ((new Date(pr.mergedAt).getTime() - new Date(pr.createdAt).getTime()) / (1000 * 60 * 60 * 24)).toFixed(1)
+      : undefined;
+
+    return {
+      title: pr.title,
+      author: {
+        name: pr.author.login,
+        avatar: pr.author.avatarUrl,
+      },
+      status: pr.mergedAt ? "merged" : pr.state === "open" ? "open" : "draft",
+      openedAt: formatDistanceToNow(new Date(pr.createdAt), { addSuffix: true }),
+      mergedAt: pr.mergedAt ? formatDistanceToNow(new Date(pr.mergedAt), { addSuffix: true }) : undefined,
+      timeToComplete: timeToComplete ? `${timeToComplete} days` : undefined,
+      reviewCount: pr.reviewCommentsCount + pr.commentsCount,
+      filesChanged: pr.changedFiles,
+    };
+  });
+
+  const completionTimeData = weeklyData.map((week) => ({
+    date: week.week,
+    value: parseFloat(week.avgTime.toFixed(1)),
+  }));
+
+  const volumeData = weeklyData.map((week) => ({
+    date: week.week,
+    value: week.count,
+  }));
+
+  const avgCompletionDays = (metrics.avgCompletionTime / 24).toFixed(1);
+  const avgReviewHours = (metrics.avgReviewTime).toFixed(1);
 
   return (
     <div className="space-y-8">
@@ -97,7 +119,7 @@ export default function Dashboard() {
         <div>
           <h1 className="text-2xl font-semibold">Dashboard</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Track your team's pull request performance and velocity
+            {selectedRepo.owner}/{selectedRepo.name} - Last {daysBack} days
           </p>
         </div>
         <div className="flex items-center gap-4 flex-wrap">
@@ -112,25 +134,22 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <MetricCard
           label="Avg Completion Time"
-          value="3.2 days"
-          trend={{ value: 12, isPositive: false }}
+          value={`${avgCompletionDays} days`}
           icon={<Clock className="h-4 w-4" />}
         />
         <MetricCard
           label="Total PRs"
-          value="127"
-          trend={{ value: 8, isPositive: true }}
+          value={metrics.totalPRs}
           icon={<GitPullRequest className="h-4 w-4" />}
         />
         <MetricCard
           label="Avg Review Time"
-          value="4.5 hrs"
-          trend={{ value: 15, isPositive: true }}
+          value={`${avgReviewHours} hrs`}
           icon={<TrendingUp className="h-4 w-4" />}
         />
         <MetricCard
           label="Active Contributors"
-          value="12"
+          value={metrics.activeContributors}
           icon={<Users className="h-4 w-4" />}
         />
       </div>
@@ -148,19 +167,23 @@ export default function Dashboard() {
         />
       </div>
 
-      <div>
-        <h2 className="text-lg font-medium mb-4">Team Performance</h2>
-        <PRTable data={teamData} />
-      </div>
-
-      <div>
-        <h2 className="text-lg font-medium mb-4">Recent Pull Requests</h2>
-        <div className="space-y-4">
-          {recentPRs.map((pr, idx) => (
-            <PRListItem key={idx} pr={pr} />
-          ))}
+      {teamData.length > 0 && (
+        <div>
+          <h2 className="text-lg font-medium mb-4">Team Performance</h2>
+          <PRTable data={teamData} />
         </div>
-      </div>
+      )}
+
+      {recentPRs.length > 0 && (
+        <div>
+          <h2 className="text-lg font-medium mb-4">Recent Pull Requests</h2>
+          <div className="space-y-4">
+            {recentPRs.map((pr, idx) => (
+              <PRListItem key={idx} pr={pr} />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -16,6 +16,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import RepositorySelector from "./RepositorySelector";
+import type { Repository } from "@/lib/api";
 
 const menuItems = [
   {
@@ -40,13 +41,12 @@ const menuItems = [
   },
 ];
 
-const mockRepos = [
-  { owner: "acme-corp", name: "web-app" },
-  { owner: "acme-corp", name: "mobile-app" },
-  { owner: "acme-corp", name: "api-service" },
-];
+interface AppSidebarProps {
+  selectedRepo?: Repository;
+  onRepoSelect?: (repo: Repository) => void;
+}
 
-export function AppSidebar() {
+export function AppSidebar({ selectedRepo, onRepoSelect }: AppSidebarProps) {
   const [location] = useLocation();
   const [darkMode, setDarkMode] = useState(false);
 
@@ -63,7 +63,7 @@ export function AppSidebar() {
           <GitPullRequest className="h-5 w-5 text-primary" />
           <span className="font-semibold text-base">PR Analytics</span>
         </div>
-        <RepositorySelector repositories={mockRepos} />
+        <RepositorySelector value={selectedRepo} onSelect={onRepoSelect} />
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
