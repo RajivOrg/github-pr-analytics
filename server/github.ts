@@ -26,6 +26,7 @@ export interface PullRequestData {
   closedAt: string | null;
   mergedAt: string | null;
   updatedAt: string;
+  firstReviewAt: string | null;
   commentsCount: number;
   reviewCommentsCount: number;
   commitsCount: number;
@@ -69,59 +70,82 @@ export class GitHubService {
     since?: Date
   ): Promise<PullRequestData[]> {
     try {
-      const { data: prs } = await octokit.pulls.list({
-        owner,
-        repo: repoName,
-        state,
-        sort: "updated",
-        direction: "desc",
-        per_page: 100,
-      });
-
       const prData: PullRequestData[] = [];
+      let page = 1;
+      const perPage = 100;
+      let hasMore = true;
 
-      for (const pr of prs) {
-        if (since && new Date(pr.created_at) < since) {
-          continue;
+      while (hasMore && page <= 3) {
+        const { data: prs } = await octokit.pulls.list({
+          owner,
+          repo: repoName,
+          state,
+          sort: "updated",
+          direction: "desc",
+          per_page: perPage,
+          page,
+        });
+
+        if (prs.length === 0) {
+          break;
         }
 
-        const { data: prDetail } = await octokit.pulls.get({
-          owner,
-          repo: repoName,
-          pull_number: pr.number,
+        const batchPromises = prs.map(async (pr) => {
+          if (since && new Date(pr.created_at) < since) {
+            return null;
+          }
+
+          const [prDetail, reviewsRes, commitsRes] = await Promise.all([
+            octokit.pulls.get({
+              owner,
+              repo: repoName,
+              pull_number: pr.number,
+            }),
+            octokit.pulls.listReviews({
+              owner,
+              repo: repoName,
+              pull_number: pr.number,
+            }),
+            octokit.pulls.listCommits({
+              owner,
+              repo: repoName,
+              pull_number: pr.number,
+            }),
+          ]);
+
+          const firstReview = reviewsRes.data.length > 0
+            ? reviewsRes.data.sort((a, b) => 
+                new Date(a.submitted_at!).getTime() - new Date(b.submitted_at!).getTime()
+              )[0]
+            : null;
+
+          return {
+            number: pr.number,
+            title: pr.title,
+            author: {
+              login: pr.user?.login || "unknown",
+              avatarUrl: pr.user?.avatar_url || "",
+            },
+            state: pr.state,
+            createdAt: pr.created_at,
+            closedAt: pr.closed_at,
+            mergedAt: pr.merged_at,
+            updatedAt: pr.updated_at,
+            firstReviewAt: firstReview?.submitted_at || null,
+            commentsCount: prDetail.data.comments || 0,
+            reviewCommentsCount: prDetail.data.review_comments || 0,
+            commitsCount: commitsRes.data.length,
+            additions: prDetail.data.additions || 0,
+            deletions: prDetail.data.deletions || 0,
+            changedFiles: prDetail.data.changed_files || 0,
+          };
         });
 
-        const { data: reviews } = await octokit.pulls.listReviews({
-          owner,
-          repo: repoName,
-          pull_number: pr.number,
-        });
+        const batchResults = await Promise.all(batchPromises);
+        prData.push(...batchResults.filter((pr): pr is PullRequestData => pr !== null));
 
-        const { data: commits } = await octokit.pulls.listCommits({
-          owner,
-          repo: repoName,
-          pull_number: pr.number,
-        });
-
-        prData.push({
-          number: pr.number,
-          title: pr.title,
-          author: {
-            login: pr.user?.login || "unknown",
-            avatarUrl: pr.user?.avatar_url || "",
-          },
-          state: pr.state,
-          createdAt: pr.created_at,
-          closedAt: pr.closed_at,
-          mergedAt: pr.merged_at,
-          updatedAt: pr.updated_at,
-          commentsCount: prDetail.comments,
-          reviewCommentsCount: prDetail.review_comments,
-          commitsCount: commits.length,
-          additions: prDetail.additions || 0,
-          deletions: prDetail.deletions || 0,
-          changedFiles: prDetail.changed_files || 0,
-        });
+        hasMore = prs.length === perPage;
+        page++;
       }
 
       return prData;
@@ -144,9 +168,13 @@ export class GitHubService {
       const completionHours = (merged.getTime() - created.getTime()) / (1000 * 60 * 60);
       totalCompletionTime += completionHours;
 
-      if (pr.reviewCommentsCount > 0 || pr.commentsCount > 0) {
-        reviewedPRs++;
-        totalReviewTime += completionHours * 0.3;
+      if (pr.firstReviewAt) {
+        const firstReview = new Date(pr.firstReviewAt);
+        const reviewTimeHours = (firstReview.getTime() - created.getTime()) / (1000 * 60 * 60);
+        if (reviewTimeHours > 0) {
+          totalReviewTime += reviewTimeHours;
+          reviewedPRs++;
+        }
       }
     });
 
@@ -159,8 +187,8 @@ export class GitHubService {
       : 0;
 
     const teamStats = new Map<string, {
-      prs: number;
-      totalTime: number;
+      mergedPRs: PullRequestData[];
+      totalPRs: number;
       totalLines: number;
       avatarUrl: string;
     }>();
@@ -168,34 +196,52 @@ export class GitHubService {
     prs.forEach((pr) => {
       const author = pr.author.login;
       const existing = teamStats.get(author) || {
-        prs: 0,
-        totalTime: 0,
+        mergedPRs: [],
+        totalPRs: 0,
         totalLines: 0,
         avatarUrl: pr.author.avatarUrl,
       };
 
-      existing.prs += 1;
+      existing.totalPRs += 1;
       existing.totalLines += pr.additions + pr.deletions;
-
+      
       if (pr.mergedAt) {
-        const created = new Date(pr.createdAt);
-        const merged = new Date(pr.mergedAt);
-        const hours = (merged.getTime() - created.getTime()) / (1000 * 60 * 60);
-        existing.totalTime += hours;
+        existing.mergedPRs.push(pr);
       }
 
       teamStats.set(author, existing);
     });
 
     const teamMembers: TeamMemberStats[] = Array.from(teamStats.entries()).map(
-      ([username, stats]) => ({
-        username,
-        avatarUrl: stats.avatarUrl,
-        prsOpened: stats.prs,
-        avgTimeToReview: avgReviewTime,
-        avgCompletionTime: stats.prs > 0 ? stats.totalTime / stats.prs : 0,
-        totalLinesChanged: stats.totalLines,
-      })
+      ([username, stats]) => {
+        let memberCompletionTime = 0;
+        let memberReviewTime = 0;
+        let memberReviewedCount = 0;
+
+        stats.mergedPRs.forEach((pr) => {
+          const created = new Date(pr.createdAt);
+          const merged = new Date(pr.mergedAt!);
+          memberCompletionTime += (merged.getTime() - created.getTime()) / (1000 * 60 * 60);
+
+          if (pr.firstReviewAt) {
+            const firstReview = new Date(pr.firstReviewAt);
+            const reviewTime = (firstReview.getTime() - created.getTime()) / (1000 * 60 * 60);
+            if (reviewTime > 0) {
+              memberReviewTime += reviewTime;
+              memberReviewedCount++;
+            }
+          }
+        });
+
+        return {
+          username,
+          avatarUrl: stats.avatarUrl,
+          prsOpened: stats.totalPRs,
+          avgTimeToReview: memberReviewedCount > 0 ? memberReviewTime / memberReviewedCount : 0,
+          avgCompletionTime: stats.mergedPRs.length > 0 ? memberCompletionTime / stats.mergedPRs.length : 0,
+          totalLinesChanged: stats.totalLines,
+        };
+      }
     );
 
     const uniqueContributors = teamStats.size;
